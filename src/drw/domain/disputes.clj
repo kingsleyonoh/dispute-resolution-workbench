@@ -29,32 +29,30 @@
                {:type :validation-error :field field}))))
 
 (defn list-by-tenant [tenant-id]
-  (vec (scope/filter-by-tenant (vals @state/disputes*)
-                               tenant-id
-                               :dispute/tenant-id)))
+  (state/list-disputes tenant-id))
 
 (defn get-by-id [tenant-id dispute-id]
-  (some #(when (= dispute-id (:dispute/id %)) %)
-        (list-by-tenant tenant-id)))
+  (state/get-dispute tenant-id dispute-id))
 
 (defn list-timeline [tenant-id dispute-id]
-  (->> (scope/filter-by-tenant (state/timeline) tenant-id :timeline/tenant-id)
-       (filter #(= dispute-id (:timeline/dispute-id %)))
-       vec))
+  (state/timeline tenant-id dispute-id))
 
 (defn list-audit-log [tenant-id]
-  (->> (scope/filter-by-tenant (state/audit-log) tenant-id :audit/tenant-id)
-       (filter #(= :dispute (:audit/entity-kind %)))
-       vec))
+  (state/audit-log tenant-id :dispute))
+
+(defn history [tenant-id dispute-id]
+  (state/dispute-history tenant-id dispute-id))
+
+(defn as-of [tenant-id dispute-id as-of-date]
+  (state/dispute-as-of tenant-id dispute-id as-of-date))
 
 (defn- year-of [date]
   (.getYear (.atZone (.toInstant date) ZoneOffset/UTC)))
 
 (defn- next-reference! [tenant-id date]
   (let [year (year-of date)
-        key [tenant-id year]
-        n (swap! state/reference-sequences* update key (fnil inc 0))]
-    (format "DIS-%d-%04d" year (get n key))))
+        n (state/next-reference-seq! tenant-id year)]
+    (format "DIS-%d-%04d" year n)))
 
 (defn- timeline! [tenant-id dispute-id kind body actor occurred-at]
   (state/append-timeline!
@@ -102,7 +100,7 @@
                 :dispute/created-by-user-id (:created-by-user-id attrs)
                 :dispute/resolution-summary nil
                 :dispute/resolved-at nil}]
-    (swap! state/disputes* assoc (:dispute/id entity) entity)
+    (state/put-dispute! entity)
     (timeline! tenant-id (:dispute/id entity) :dispute-created
                (:dispute/title entity) actor created-at)
     (audit! tenant-id "dispute.created" entity nil entity actor)
@@ -136,7 +134,7 @@
                      :dispute/assigned-user-id (:user-id attrs)
                      :dispute/assigned-at assigned-at
                      :dispute/sla-due-at (add-minutes assigned-at minutes))]
-    (swap! state/disputes* assoc dispute-id after)
+    (state/put-dispute! after)
     (timeline! tenant-id dispute-id :assigned
                (str (:user-id attrs)) actor assigned-at)
     (audit! tenant-id "dispute.assigned" after before after actor)
@@ -156,7 +154,7 @@
                 (assoc :dispute/workflow-execution-id
                        (:workflow-execution-id attrs))
                 (= to :investigating) (assoc :dispute/workflow-execution-id nil))]
-    (swap! state/disputes* assoc dispute-id after)
+    (state/put-dispute! after)
     (timeline! tenant-id dispute-id :status-changed
                (str (name (:dispute/status before)) " -> " (name to))
                actor occurred-at)
@@ -183,11 +181,7 @@
 
 (defn recalculate-monetary-impact [tenant-id dispute-id]
   (reduce + 0 (map :exception/monetary-impact-cents
-                   (scope/filter-by-tenant
-                    (filter #(= dispute-id (:exception/dispute-id %))
-                            (vals @state/exceptions*))
-                    tenant-id
-                    :exception/tenant-id))))
+                   (state/list-exceptions tenant-id {:dispute-id dispute-id}))))
 
 (defn update-after-exception-attach! [tenant-id dispute-id exception actor]
   (let [before (or (get-by-id tenant-id dispute-id)
@@ -196,7 +190,7 @@
     (let [after (assoc before
                        :dispute/monetary-impact-cents
                        (recalculate-monetary-impact tenant-id dispute-id))]
-      (swap! state/disputes* assoc dispute-id after)
+      (state/put-dispute! after)
       (timeline! tenant-id dispute-id :exception-attached
                  (str (:exception/source-system exception) "/"
                       (:exception/source-ref exception))

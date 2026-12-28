@@ -85,13 +85,10 @@
   {:dispute-id dispute-id})
 
 (defn get-report [tenant-id report-id]
-  (let [report (get @state/reports* report-id)]
-    (when (= tenant-id (:report/tenant-id report))
-      report)))
+  (state/get-report tenant-id report-id))
 
 (defn- put-report! [report]
-  (swap! state/reports* assoc (:report/id report) report)
-  report)
+  (state/put-report! report))
 
 (defn render-dispute-audit-pdf-source
   [tenant-source tenant-id dispute-id]

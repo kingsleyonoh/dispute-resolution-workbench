@@ -4,14 +4,14 @@
             [drw.api.responses :as responses]
             [drw.api.serializers :as serializers]
             [drw.domain.exceptions :as exceptions]
+            [drw.domain.state :as state]
             [drw.security.hmac :as hmac]
             [drw.tenants.store :as tenants]))
 
 (def replay-window-seconds 300)
-(defonce hub-deliveries* (atom #{}))
 
 (defn reset-hub-deliveries! []
-  (reset! hub-deliveries* #{}))
+  (state/reset-hub-deliveries!))
 
 (defn- create-attrs [tenant-id body]
   {:tenant-id tenant-id
@@ -98,14 +98,11 @@
       :else
       {:timestamp timestamp :delivery-id delivery-id})))
 
-(defn- delivery-key [tenant-id delivery-id]
-  [tenant-id delivery-id])
-
 (defn- duplicate-delivery? [tenant-id delivery-id]
-  (contains? @hub-deliveries* (delivery-key tenant-id delivery-id)))
+  (state/hub-delivery-seen? tenant-id delivery-id))
 
 (defn- remember-delivery! [tenant-id delivery-id]
-  (swap! hub-deliveries* conj (delivery-key tenant-id delivery-id)))
+  (state/record-hub-delivery! tenant-id delivery-id))
 
 (defn- duplicate-delivery-response [delivery-id]
   (api/ok {:status "duplicate" :deliveryId delivery-id}))

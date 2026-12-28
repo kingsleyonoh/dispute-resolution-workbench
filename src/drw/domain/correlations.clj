@@ -18,8 +18,7 @@
    (exceptions/list-correlations tenant-id filters)))
 
 (defn get-by-id [tenant-id correlation-id]
-  (some #(when (= correlation-id (:correlation/id %)) %)
-        (list-by-tenant tenant-id)))
+  (state/get-correlation tenant-id correlation-id))
 
 (defn- require-correlation! [tenant-id correlation-id]
   (or (get-by-id tenant-id correlation-id)
@@ -58,7 +57,7 @@
                      :correlation/status to
                      :correlation/decided-by-user-id (:actor-id actor)
                      :correlation/decided-at (now-date))]
-    (swap! state/correlations* assoc (:correlation/id after) after)
+    (state/put-correlation! after)
     (audit! tenant-id (str "correlation." (name to)) after before after actor)
     after))
 

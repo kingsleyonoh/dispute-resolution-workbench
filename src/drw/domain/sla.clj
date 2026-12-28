@@ -14,23 +14,13 @@
                          (:dispute/status dispute))))))
 
 (defn disputes-with-sla []
-  (vec (filter :dispute/sla-due-at (vals @state/disputes*))))
+  (state/disputes-with-sla))
 
 (defn overdue-disputes [now]
   (vec (filter #(overdue? now %) (disputes-with-sla))))
 
-(defn- breach-key [dispute]
-  [(:dispute/id dispute) (:dispute/sla-due-at dispute)])
-
 (defn- claim-breach! [dispute]
-  (let [k (breach-key dispute)
-        claimed (atom false)]
-    (swap! state/sla-breaches*
-           (fn [breaches]
-             (if (contains? breaches k)
-               breaches
-               (do (reset! claimed true) (conj breaches k)))))
-    @claimed))
+  (state/claim-sla-breach! (:dispute/id dispute) (:dispute/sla-due-at dispute)))
 
 (defn- counterparty-name [dispute]
   (when-let [id (:dispute/counterparty-id dispute)]

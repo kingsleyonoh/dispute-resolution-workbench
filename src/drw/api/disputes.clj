@@ -8,7 +8,7 @@
             [drw.domain.playbooks :as playbooks]
             [drw.domain.reports :as reports]
             [drw.domain.resolution :as resolution]
-            [drw.fixtures :as fixtures]))
+            [drw.tenants.store :as tenants]))
 
 (defn- dispute-id [request]
   (api/uuid-value (get-in request [:path-params :id])))
@@ -151,7 +151,7 @@
                       :dispute (serializers/dispute dispute)})))))
 
 (defn- tenant-source [cfg]
-  (or (:tenant-source cfg) (fixtures/load-tenants)))
+  (or (:tenant-source cfg) (tenants/list-tenants)))
 
 (defn- pdf-bytes [report]
   (java.nio.file.Files/readAllBytes

@@ -13,6 +13,13 @@
 (defn- now-date []
   (java.util.Date/from (Instant/now)))
 
+(defn- coerce-date [value]
+  (cond
+    (nil? value) nil
+    (inst? value) value
+    (string? value) (java.util.Date/from (Instant/parse value))
+    :else value))
+
 (defn- reject! [message data]
   (throw (ex-info message data)))
 
@@ -20,32 +27,16 @@
 
 (defn list-by-tenant
   ([tenant-id] (list-by-tenant tenant-id {}))
-  ([tenant-id {:keys [source-system dispute-id]}]
-   (->> (scope/filter-by-tenant (vals @state/exceptions*)
-                                tenant-id
-                                :exception/tenant-id)
-        (filter #(or (nil? source-system)
-                     (= source-system (:exception/source-system %))))
-        (filter #(or (nil? dispute-id)
-                     (= dispute-id (:exception/dispute-id %))))
-        vec)))
+  ([tenant-id filters]
+   (state/list-exceptions tenant-id filters)))
 
 (defn get-by-id [tenant-id exception-id]
-  (some #(when (= exception-id (:exception/id %)) %)
-        (list-by-tenant tenant-id)))
+  (state/get-exception tenant-id exception-id))
 
 (defn list-correlations
   ([tenant-id] (list-correlations tenant-id {}))
-  ([tenant-id {:keys [status exception-id dispute-id]}]
-   (->> (scope/filter-by-tenant (vals @state/correlations*)
-                                tenant-id
-                                :correlation/tenant-id)
-        (filter #(or (nil? status) (= status (:correlation/status %))))
-        (filter #(or (nil? exception-id)
-                     (= exception-id (:correlation/new-exception-id %))))
-        (filter #(or (nil? dispute-id)
-                     (= dispute-id (:correlation/target-dispute-id %))))
-        vec)))
+  ([tenant-id filters]
+   (state/list-correlations tenant-id filters)))
 
 (defn- duplicate-source-ref? [tenant-id source-system source-ref]
   (some #(and (= source-system (:exception/source-system %))
@@ -86,10 +77,10 @@
                   :exception/monetary-impact-cents
                   (:monetary-impact-cents attrs 0)
                   :exception/currency (:currency attrs)
-                  :exception/observed-at (:observed-at attrs)
-                  :exception/ingested-at (or (:ingested-at attrs)
-                                             (now-date))}]
-      (swap! state/exceptions* assoc (:exception/id entity) entity)
+                  :exception/observed-at (coerce-date (:observed-at attrs))
+                  :exception/ingested-at (coerce-date (or (:ingested-at attrs)
+                                                          (now-date)))}]
+      (state/put-exception! entity)
       (audit! (:tenant-id attrs) "exception.created" entity nil entity actor)
       entity)))
 
@@ -169,7 +160,7 @@
                 :correlation/decided-by-user-id nil
                 :correlation/decided-at (when (= :auto-merged status) now)
                 :correlation/created-at now}]
-    (swap! state/correlations* assoc (:correlation/id entity) entity)
+    (state/put-correlation! entity)
     (audit-correlation! tenant-id "correlation.created" entity nil entity actor)
     entity))
 
@@ -229,7 +220,7 @@
     (disputes/ensure-attachable! dispute)
     (let [before exception
           after (assoc exception :exception/dispute-id dispute-id)]
-      (swap! state/exceptions* assoc exception-id after)
+      (state/put-exception! after)
       (audit! tenant-id "exception.attached" after before after actor)
       (let [updated-dispute (disputes/update-after-exception-attach!
                              tenant-id dispute-id after actor)]

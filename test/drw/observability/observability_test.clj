@@ -23,10 +23,8 @@
                  (ingestion/list-sources tenant-id cfg))))
 
 (defn- mark-success! [source instant]
-  (swap! state/ingestion-sources*
-         assoc-in [(:ingestion-source/id source)
-                   :ingestion-source/last-successful-pull-at]
-         instant))
+  (state/put-ingestion-source!
+   (assoc source :ingestion-source/last-successful-pull-at instant)))
 
 (deftest readiness-fails-until-enabled-adapters-are-fresh
   (state/reset-store!)

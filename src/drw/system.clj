@@ -2,6 +2,7 @@
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
             [datomic.client.api :as d]
+            [drw.db.postgres :as postgres]
             [next.jdbc :as jdbc]
             [taoensso.carmine :as car])
   (:import [java.net URI]))
@@ -75,10 +76,10 @@
     {:status :up :uri uri :system system :db-name db-name}))
 
 (defn check-postgres! [cfg]
-  (let [jdbc-url (require-config cfg :database-url "DATABASE_URL")
+  (let [{:keys [jdbc-url username password]} (postgres/parse-jdbc-config cfg)
         ds (jdbc/get-datasource {:jdbcUrl jdbc-url
-                                 :user "drw"
-                                 :password "drw"})
+                                 :user username
+                                 :password password})
         row (jdbc/execute-one! ds ["select 1 as result"])]
     {:status :up :result (:result row)}))
 

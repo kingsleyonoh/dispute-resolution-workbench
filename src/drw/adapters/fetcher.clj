@@ -1,5 +1,6 @@
 (ns drw.adapters.fetcher
-  (:require [clojure.string :as str])
+  (:require [clojure.string :as str]
+            [drw.ecosystem.http-transport :as http])
   (:import [java.net URLEncoder]))
 
 (def default-timeout-ms 5000)
@@ -32,8 +33,7 @@
     (nil? (:tenant-id cfg)) (conj :tenant-id)
     (nil? (:source-system cfg)) (conj :source-system)
     (str/blank? (:base-url cfg)) (conj :base-url)
-    (str/blank? (:api-key cfg)) (conj :api-key)
-    (nil? (:http-send-fn cfg)) (conj :http-send-fn)))
+    (str/blank? (:api-key cfg)) (conj :api-key)))
 
 (defn- require-config! [cfg]
   (let [missing (missing-config cfg)]
@@ -53,7 +53,9 @@
 (defn- circuit-key [cfg]
   (cond-> [(:tenant-id cfg) (:source-system cfg)]
     (not (contains? cfg :circuit))
-    (conj (System/identityHashCode (:http-send-fn cfg)))))
+    (conj (if-let [send-fn (:http-send-fn cfg)]
+            (System/identityHashCode send-fn)
+            [:default-http (:base-url cfg)]))))
 
 (defn- circuit-open? [circuit key]
   (= :open (:status (get @circuit key))))
@@ -85,9 +87,13 @@
                     "X-API-Key" (:api-key cfg)}
                    (:headers request))
    :timeout-ms (get cfg :timeout-ms default-timeout-ms)
+   :signing-secret (:signing-secret cfg)
    :tenant-id (:tenant-id cfg)
    :source-system (:source-system cfg)
    :body (:body request)})
+
+(defn default-http-send-fn [request]
+  (http/send-request! request))
 
 (defn- call-transport [send-fn request]
   (try
@@ -133,7 +139,7 @@
 
 (defn- attempt-fetch [cfg circuit key request]
   (let [max-attempts (get cfg :max-attempts default-max-attempts)
-        send-fn (:http-send-fn cfg)]
+        send-fn (or (:http-send-fn cfg) default-http-send-fn)]
     (loop [attempt 1]
       (let [{:keys [response exception]} (call-transport send-fn request)]
         (cond

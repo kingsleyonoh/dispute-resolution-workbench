@@ -53,6 +53,11 @@
     (when (workflow-disabled? result)
       (reject! "Workflow Engine is disabled"
                {:type :resolution/workflow-disabled}))
+    (when (= :failed (:status result))
+      (reject! (or (:error result) "Workflow Engine request failed")
+               {:type :resolution/workflow-failed
+                :http-status (:http-status result)
+                :reason (:reason result)}))
     (let [execution-id (execution-id result)]
       (disputes/mark-workflow-started! tenant-id dispute-id execution-id actor)
       {:status :started
@@ -61,9 +66,7 @@
        :workflow-result result})))
 
 (defn- active-disputes []
-  (filter #(and (= :resolving (:dispute/status %))
-                (seq (:dispute/workflow-execution-id %)))
-          (vals @state/disputes*)))
+  (state/active-resolving-disputes))
 
 (defn- terminal-result? [result]
   (contains? #{:succeeded :completed :failed} (:status result)))
