@@ -141,3 +141,14 @@
     (is (= 201 (:status duplicate-first)))
     (is (= 200 (:status duplicate-second)))
     (is (= 401 (:status stale)))))
+
+(deftest hub-ingress-concurrent-replays-never-return-409
+  (reset-state!)
+  (let [handler (api-exceptions/from-hub-handler
+                 {:hub-ingress-secret secret :hub-now-ms now-ms})
+        request (req body (hub-headers tenant-a "delivery-concurrent-1" body))
+        futs (doall (repeatedly 8 #(future (handler request))))
+        statuses (mapv #(:status @%) futs)]
+    (is (= 1 (count (filter #{201} statuses))))
+    (is (= 7 (count (filter #{200} statuses))))
+    (is (not-any? #{409} statuses))))

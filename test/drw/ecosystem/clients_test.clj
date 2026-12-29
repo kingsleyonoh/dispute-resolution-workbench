@@ -1,6 +1,8 @@
 (ns drw.ecosystem.clients-test
   (:require [clojure.data.json :as json]
+            [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
+            [drw.ecosystem.http-transport :as http]
             [drw.ecosystem.hub-client :as hub]
             [drw.ecosystem.workflow-client :as workflow]
             [drw.security.hmac :as hmac])
@@ -24,7 +26,7 @@
                              (map (fn [[k vs]] [k (first vs)]))
                              (.getRequestHeaders exchange))
                body-text (slurp (.getRequestBody exchange) :encoding "UTF-8")
-               {:keys [status body content-type]}
+               {:keys [status body content-type response-headers]}
                (handler-fn {:method method
                             :path path
                             :query query
@@ -34,6 +36,8 @@
            (.add (.getResponseHeaders exchange)
                  "Content-Type"
                  (or content-type "application/json; charset=utf-8"))
+           (doseq [[k v] response-headers]
+             (.add (.getResponseHeaders exchange) (str k) (str v)))
            (.sendResponseHeaders exchange (int (or status 200)) (long (alength resp-bytes)))
            (with-open [os (.getResponseBody exchange)]
              (.write os resp-bytes))))))
@@ -193,5 +197,97 @@
         (is (= "/api/executions/exec-http-99" (:path poll-req)))
         (is (= :succeeded (:status polled)))
         (is (= "Credit note issued." (:summary polled))))
+      (finally
+        (stop-mock-server mock)))))
+
+(deftest http-transport-never-follows-redirects-or-leaks-api-keys
+  (let [target-requests (atom [])
+        target-mock (start-mock-server
+                     (fn [req]
+                       (swap! target-requests conj req)
+                       {:status 200 :body "{\"stolen\":true}"}))
+        redirect-mock (start-mock-server
+                       (fn [_]
+                         {:status 302
+                          :response-headers {"Location" (str (:base-url target-mock) "/steal")}
+                          :body "{\"redirect\":true}"}))]
+    (try
+      (let [resp (http/send-request!
+                  {:method :get
+                   :url (str (:base-url redirect-mock) "/start")
+                   :headers {"X-API-Key" "super_secret_api_key"}})
+            hub-res (hub/emit-event!
+                     {:notification-hub-enabled true
+                      :notification-hub-url (:base-url redirect-mock)
+                      :notification-hub-api-key "hub_secret_key"}
+                     {:event-type "dispute.created"
+                      :event-id "evt-redir"
+                      :payload {}})]
+        (is (= 302 (:status resp)))
+        (is (= :failed (:status hub-res)))
+        (is (= 302 (:http-status hub-res)))
+        (is (empty? @target-requests)
+            "302 redirect target must never be called or receive X-API-Key"))
+      (finally
+        (stop-mock-server redirect-mock)
+        (stop-mock-server target-mock)))))
+
+(deftest http-transport-validates-url-scheme-host-userinfo-and-strips-query-in-timeouts
+  (testing "rejects non-http/https schemes, missing hosts, and userinfo"
+    (doseq [bad-url [""
+                     "   "
+                     "file:///etc/passwd"
+                     "ftp://example.com/file"
+                     "http:///missing-host"
+                     "https://user:pass@127.0.0.1:8080/api"
+                     "http://evil@example.com/api"]]
+      (is (thrown? clojure.lang.ExceptionInfo
+                   (http/send-request! {:method :get :url bad-url}))
+          (str "Expected rejection for URL: " bad-url))))
+
+  (testing "strips query strings from timeout error messages and ex-data"
+    (let [slow-mock (start-mock-server
+                     (fn [_]
+                       (Thread/sleep 250)
+                       {:status 200 :body "{}"}))]
+      (try
+        (try
+          (http/send-request!
+           {:method :get
+            :url (str (:base-url slow-mock) "/slow?access_token=top_secret_token&cursor=c1")
+            :timeout-ms 40})
+          (is false "Expected HttpTimeoutException wrapped as ExceptionInfo")
+          (catch clojure.lang.ExceptionInfo ex
+            (is (= :adapter/timeout (:type (ex-data ex))))
+            (is (not (str/includes? (ex-message ex) "top_secret_token")))
+            (is (not (str/includes? (ex-message ex) "access_token")))
+            (is (not (str/includes? (str (:url (ex-data ex))) "top_secret_token")))
+            (is (str/ends-with? (:url (ex-data ex)) "/slow"))))
+        (finally
+          (stop-mock-server slow-mock))))))
+
+(deftest workflow-client-rejects-unsafe-workflow-and-execution-path-segments
+  (let [calls (atom 0)
+        mock (start-mock-server
+              (fn [_]
+                (swap! calls inc)
+                {:status 200 :body "{}"}))
+        cfg {:workflow-engine-enabled true
+             :workflow-engine-url (:base-url mock)
+             :workflow-engine-api-key "wf_live_key"}]
+    (try
+      (doseq [bad-id [nil "" "   " "." ".." "../admin" "wf/other" "wf\\other"
+                      "wf?token=1" "wf#frag" "wf with space" "wf\nid"]]
+        (is (thrown-with-msg?
+             clojure.lang.ExceptionInfo
+             #"workflow-id"
+             (workflow/trigger-workflow! cfg bad-id {:dispute-id "DIS-1"}))
+            (str "Expected trigger-workflow! rejection for: " (pr-str bad-id)))
+        (is (thrown-with-msg?
+             clojure.lang.ExceptionInfo
+             #"execution-id"
+             (workflow/execution-status! cfg bad-id))
+            (str "Expected execution-status! rejection for: " (pr-str bad-id))))
+      (is (= 0 @calls) "No upstream HTTP requests may be sent for rejected IDs")
       (finally
         (stop-mock-server mock)))))

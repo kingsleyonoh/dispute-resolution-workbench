@@ -98,11 +98,11 @@
       :else
       {:timestamp timestamp :delivery-id delivery-id})))
 
-(defn- duplicate-delivery? [tenant-id delivery-id]
-  (state/hub-delivery-seen? tenant-id delivery-id))
+(defn- claim-delivery! [tenant-id delivery-id]
+  (state/claim-hub-delivery! tenant-id delivery-id))
 
-(defn- remember-delivery! [tenant-id delivery-id]
-  (state/record-hub-delivery! tenant-id delivery-id))
+(defn- release-delivery! [tenant-id delivery-id]
+  (state/release-hub-delivery! tenant-id delivery-id))
 
 (defn- duplicate-delivery-response [delivery-id]
   (api/ok {:status "duplicate" :deliveryId delivery-id}))
@@ -167,13 +167,17 @@
                     (parse-hub-body body-text)]
                 (or tenant-response
                     payload-response
-                    (when (duplicate-delivery? (:tenant/id tenant) delivery-id)
-                      (duplicate-delivery-response delivery-id))
-                    (api/with-domain-errors
-                      (let [response (ingest-response
-                                      (exceptions/ingest!
-                                       (hub-attrs (:tenant/id tenant) payload)
-                                       {:actor-kind :hub
-                                        :actor-id "notification-hub"}))]
-                        (remember-delivery! (:tenant/id tenant) delivery-id)
-                        response))))))))
+                    (if-not (claim-delivery! (:tenant/id tenant) delivery-id)
+                      (duplicate-delivery-response delivery-id)
+                      (try
+                        (ingest-response
+                         (exceptions/ingest!
+                          (hub-attrs (:tenant/id tenant) payload)
+                          {:actor-kind :hub
+                           :actor-id "notification-hub"}))
+                        (catch clojure.lang.ExceptionInfo ex
+                          (release-delivery! (:tenant/id tenant) delivery-id)
+                          (api/handle-domain-error ex))
+                        (catch Exception ex
+                          (release-delivery! (:tenant/id tenant) delivery-id)
+                          (throw ex))))))))))

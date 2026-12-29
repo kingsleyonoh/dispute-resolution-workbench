@@ -5,59 +5,79 @@
             [drw.db.store :as store]
             [drw.fixtures :as fixtures]))
 
-(defonce ^:private store-state* (atom {:store nil :datasource nil}))
+(defonce ^:private store-state* (atom {:store nil :datasource nil :closed? false}))
 
 (defn close-store! []
-  (let [{:keys [datasource]} @store-state*]
-    (reset! store-state* {:store nil :datasource nil})
-    (when datasource
-      (postgres/stop-datasource! datasource))
-    :ok))
+  (locking store-state*
+    (let [{:keys [datasource]} @store-state*]
+      (reset! store-state* {:store nil :datasource nil :closed? true})
+      (when datasource
+        (postgres/stop-datasource! datasource))
+      :ok)))
 
 (defn use-memory!
   ([] (use-memory! (fixtures/load-tenants)))
   ([seed-tenants]
-   (close-store!)
-   (let [mem (store/new-memory-store seed-tenants)]
-     (reset! store-state* {:store mem :datasource nil})
-     mem)))
+   (locking store-state*
+     (close-store!)
+     (let [mem (store/new-memory-store seed-tenants)]
+       (reset! store-state* {:store mem :datasource nil :closed? false})
+       mem))))
 
 (defn use-postgres!
   ([ds] (use-postgres! ds {:auto-seed true}))
   ([ds {:keys [auto-seed] :or {auto-seed true}}]
-   (migrations/migrate! ds)
-   (let [pg (postgres/new-postgres-store ds)]
-     (when (not= false auto-seed)
-       (store/seed-tenants-if-empty! pg (fixtures/load-tenants)))
-     (reset! store-state* {:store pg :datasource nil})
-     pg)))
+   (locking store-state*
+     (migrations/migrate! ds)
+     (let [pg (postgres/new-postgres-store ds)
+           prev-ds (:datasource @store-state*)]
+       (when (not= false auto-seed)
+         (store/seed-tenants-if-empty! pg (fixtures/load-tenants)))
+       (when (and prev-ds (not (identical? prev-ds ds)))
+         (postgres/stop-datasource! prev-ds))
+       (reset! store-state* {:store pg :datasource nil :closed? false})
+       pg))))
 
 (defn configure-postgres! [cfg]
-  (close-store!)
-  (let [ds (postgres/start-datasource! cfg)]
-    (try
-      (migrations/migrate! ds)
-      (let [pg (postgres/new-postgres-store ds)]
-        (when (not= false (:auto-seed cfg))
-          (store/seed-tenants-if-empty! pg (fixtures/load-tenants)))
-        (reset! store-state* {:store pg :datasource ds})
-        {:store pg :datasource ds})
-      (catch Exception ex
-        (postgres/stop-datasource! ds)
-        (throw ex)))))
+  (locking store-state*
+    (close-store!)
+    (let [ds (postgres/start-datasource! cfg)]
+      (try
+        (migrations/migrate! ds)
+        (let [pg (postgres/new-postgres-store ds)]
+          (when (not= false (:auto-seed cfg))
+            (store/seed-tenants-if-empty! pg (fixtures/load-tenants)))
+          (reset! store-state* {:store pg :datasource ds :closed? false})
+          {:store pg :datasource ds})
+        (catch Exception ex
+          (postgres/stop-datasource! ds)
+          (throw ex))))))
+
+(defn init-from-env! []
+  (locking store-state*
+    (let [db-url (System/getenv "DATABASE_URL")]
+      (if-not (str/blank? db-url)
+        (:store (configure-postgres!
+                 {:database-url db-url
+                  :database-user (not-empty (System/getenv "DATABASE_USER"))
+                  :database-password (not-empty (System/getenv "DATABASE_PASSWORD"))
+                  :auto-seed (not= "false" (System/getenv "AUTO_SEED"))}))
+        (use-memory!)))))
 
 (defn active-store []
-  (or (:store @store-state*)
+  (let [{:keys [store closed?]} @store-state*]
+    (cond
+      store store
+      closed? (throw (ex-info "Domain store has been closed; re-initialize explicitly before use"
+                              {:type :store/closed}))
+      :else
       (locking store-state*
-        (or (:store @store-state*)
-            (let [db-url (System/getenv "DATABASE_URL")]
-              (if-not (str/blank? db-url)
-                (:store (configure-postgres!
-                         {:database-url db-url
-                          :database-user (not-empty (System/getenv "DATABASE_USER"))
-                          :database-password (not-empty (System/getenv "DATABASE_PASSWORD"))
-                          :auto-seed (not= "false" (System/getenv "AUTO_SEED"))}))
-                (use-memory!)))))))
+        (let [{:keys [store closed?]} @store-state*]
+          (cond
+            store store
+            closed? (throw (ex-info "Domain store has been closed; re-initialize explicitly before use"
+                                    {:type :store/closed}))
+            :else (init-from-env!)))))))
 
 (defn store-kind []
   (store/store-kind (active-store)))
@@ -211,6 +231,12 @@
 
 (defn record-hub-delivery! [tenant-id delivery-id]
   (store/record-hub-delivery! (active-store) tenant-id delivery-id))
+
+(defn claim-hub-delivery! [tenant-id delivery-id]
+  (store/claim-hub-delivery! (active-store) tenant-id delivery-id))
+
+(defn release-hub-delivery! [tenant-id delivery-id]
+  (store/release-hub-delivery! (active-store) tenant-id delivery-id))
 
 (defn reset-hub-deliveries! []
   (store/reset-hub-deliveries! (active-store)))

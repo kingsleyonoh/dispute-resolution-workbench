@@ -83,6 +83,8 @@
   ;; Hub Deliveries (replay protection)
   (hub-delivery-seen? [this tenant-id delivery-id])
   (record-hub-delivery! [this tenant-id delivery-id])
+  (claim-hub-delivery! [this tenant-id delivery-id])
+  (release-hub-delivery! [this tenant-id delivery-id])
   (reset-hub-deliveries! [this]))
 
 (defn- now-date []
@@ -230,7 +232,11 @@
          vec))
 
   (dispute-as-of [this tenant-id dispute-id as-of-date]
-    (let [as-of-ms (.getTime ^Date as-of-date)]
+    (let [as-of-ms (cond
+                     (instance? Instant as-of-date) (.toEpochMilli ^Instant as-of-date)
+                     (instance? Date as-of-date) (.getTime ^Date as-of-date)
+                     (string? as-of-date) (.toEpochMilli (Instant/parse as-of-date))
+                     :else (throw (ex-info "Unsupported timestamp value" {:value as-of-date})))]
       (->> (dispute-history this tenant-id dispute-id)
            (filter #(<= (.getTime ^Date (:recorded-at %)) as-of-ms))
            last
@@ -397,6 +403,20 @@
 
   (record-hub-delivery! [_ tenant-id delivery-id]
     (swap! state* update :hub-deliveries conj [tenant-id delivery-id])
+    :ok)
+
+  (claim-hub-delivery! [_ tenant-id delivery-id]
+    (let [k [tenant-id delivery-id]
+          claimed (atom false)]
+      (swap! state* update :hub-deliveries
+             (fn [deliveries]
+               (if (contains? deliveries k)
+                 deliveries
+                 (do (reset! claimed true) (conj deliveries k)))))
+      @claimed))
+
+  (release-hub-delivery! [_ tenant-id delivery-id]
+    (swap! state* update :hub-deliveries disj [tenant-id delivery-id])
     :ok)
 
   (reset-hub-deliveries! [_]

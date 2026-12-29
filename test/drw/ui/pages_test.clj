@@ -94,7 +94,7 @@
           (is (<= (occurrences dashboard-html "/disputes/") 50))))
       (finally
         (when (= :postgres prev-kind)
-          (state/close-store!))))))
+          (state/init-from-env!))))))
 
 (deftest renders-dispute-detail-actions-and-counterparty-directory
   (let [{:keys [counterparty dispute exception]} (seed-dispute!)

@@ -127,3 +127,36 @@
     (is (= :rejected (:status mismatch)))
     (is (empty? (exceptions/list-by-tenant tenant-a)))
     (is (empty? (exceptions/list-by-tenant tenant-b)))))
+
+(deftest nats-consumer-run-once-always-closes-connection-and-managed-handle-closes-cleanly
+  (reset-domain!)
+  (let [closed-count (atom 0)
+        connect-fn (fn [_]
+                     {:subscribe-fn (fn [subject _ _] {:status :subscribed :subject subject})
+                      :close-fn (fn []
+                                  (swap! closed-count inc)
+                                  {:status :closed})})
+        failing-connect-fn (fn [_]
+                             {:subscribe-fn (fn [_ _ _]
+                                              (throw (ex-info "subscribe boom" {})))
+                              :close-fn (fn []
+                                          (swap! closed-count inc)
+                                          {:status :closed})})]
+    (let [res (consumer/run-once! contract-cfg {:tenant-id tenant-a :nats-connect-fn connect-fn})]
+      (is (= :subscribed (:status res)))
+      (is (= 1 @closed-count) "run-once! must close NATS connection after normal completion"))
+    (is (thrown-with-msg?
+         clojure.lang.ExceptionInfo
+         #"subscribe boom"
+         (consumer/run-once! contract-cfg {:tenant-id tenant-a :nats-connect-fn failing-connect-fn})))
+    (is (= 2 @closed-count) "run-once! must close NATS connection even when subscribe throws")
+    (let [handle (consumer/start-consumer! contract-cfg {:tenant-id tenant-a :nats-connect-fn connect-fn})]
+      (is (= :subscribed (:status handle)))
+      (is (= 2 @closed-count))
+      (is (= {:status :closed} (consumer/stop-consumer! handle)))
+      (is (= 3 @closed-count) "stop-consumer! must close managed NATS handle"))
+    (when-let [nats-url (not-empty (System/getenv "NATS_URL"))]
+      (let [res (consumer/run-once!
+                 (assoc contract-cfg :nats-url nats-url)
+                 {:tenant-id tenant-a})]
+        (is (= :subscribed (:status res)))))))

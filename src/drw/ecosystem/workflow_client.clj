@@ -1,6 +1,7 @@
 (ns drw.ecosystem.workflow-client
   (:require [clojure.string :as str]
-            [drw.ecosystem.http-transport :as http]))
+            [drw.ecosystem.http-transport :as http])
+  (:import [java.net URLEncoder]))
 
 (defn- missing-config [cfg]
   (cond-> []
@@ -16,13 +17,26 @@
                        :missing missing}))))
   cfg)
 
+(defn- encode-path-segment! [field value]
+  (when-not (and (string? value) (not (str/blank? value)))
+    (throw (ex-info (str (name field) " must be a non-empty string")
+                    {:type :validation-error
+                     :field field})))
+  (when (or (= "." value)
+            (= ".." value)
+            (re-find #"[/\\?#\s\x00-\x1f\x7f]" value))
+    (throw (ex-info (str (name field) " contains invalid path characters")
+                    {:type :validation-error
+                     :field field})))
+  (str/replace (URLEncoder/encode value "UTF-8") "+" "%20"))
+
 (defn- endpoint [cfg workflow-id]
   (str (str/replace (:workflow-engine-url cfg) #"/$" "")
-       "/api/workflows/" workflow-id "/execute"))
+       "/api/workflows/" (encode-path-segment! :workflow-id workflow-id) "/execute"))
 
 (defn- execution-endpoint [cfg execution-id]
   (str (str/replace (:workflow-engine-url cfg) #"/$" "")
-       "/api/executions/" execution-id))
+       "/api/executions/" (encode-path-segment! :execution-id execution-id)))
 
 (defn- snake-key [k]
   (keyword (str/replace (name k) "-" "_")))
@@ -166,7 +180,8 @@
      :sent? false
      :service :workflow-engine
      :execution-id execution-id}
-    (let [cfg (require-config! cfg)]
+    (let [cfg (require-config! cfg)
+          _ (execution-endpoint cfg execution-id)]
       (if-let [execution-fn (:workflow-engine-execution-fn cfg)]
         (execution-fn {:execution-id execution-id
                        :api-key (:workflow-engine-api-key cfg)

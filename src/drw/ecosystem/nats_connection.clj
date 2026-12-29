@@ -35,7 +35,8 @@
                   (.authHandler builder (Nats/credentials creds-path))
                   builder)
         ^Connection conn (Nats/connect (.build builder))
-        dispatchers (atom [])]
+        dispatchers (atom [])
+        closed? (atom false)]
     {:raw-connection conn
      :publish-fn (fn [subject payload _opts]
                    (let [bytes (.getBytes (if (string? payload)
@@ -45,21 +46,32 @@
                      (.publish conn ^String subject bytes)
                      (.flush conn (Duration/ofMillis timeout-ms))
                      {:status :published :subject subject}))
-     :subscribe-fn (fn [subject handler _opts]
-                     (let [mh (reify MessageHandler
+     :subscribe-fn (fn [subject handler opts]
+                     (let [on-error (:on-error opts)
+                           mh (reify MessageHandler
                                 (^void onMessage [_ ^Message msg]
-                                  (let [raw (String. (.getData msg) StandardCharsets/UTF_8)
-                                        parsed (http/decode-json raw)]
-                                    (handler {:subject (.getSubject msg)
-                                              :payload parsed}))))
+                                  (try
+                                    (let [raw (String. (.getData msg) StandardCharsets/UTF_8)
+                                          parsed (http/decode-json raw)]
+                                      (handler {:subject (.getSubject msg)
+                                                :payload parsed}))
+                                    (catch Throwable ex
+                                      (if on-error
+                                        (try (on-error ex msg) (catch Throwable _ nil))
+                                        (binding [*out* *err*]
+                                          (println "NATS message handler error on subject"
+                                                   (.getSubject msg) ":" (.getMessage ex))))))))
                            dispatcher (.createDispatcher conn mh)]
                        (.subscribe dispatcher ^String subject)
                        (swap! dispatchers conj dispatcher)
                        {:status :subscribed :subject subject}))
      :close-fn (fn []
-                 (doseq [d @dispatchers]
-                   (try (.closeDispatcher conn d) (catch Exception _ nil)))
-                 (.close conn)
+                 (when (compare-and-set! closed? false true)
+                   (try
+                     (doseq [d @dispatchers]
+                       (try (.closeDispatcher conn d) (catch Exception _ nil)))
+                     (finally
+                       (try (.close conn) (catch Exception _ nil)))))
                  {:status :closed})}))
 
 (defn connect! [cfg]
@@ -97,6 +109,6 @@
      ((require-client-fn! conn :subscribe-fn) subject handler opts))))
 
 (defn close! [conn]
-  (if (= :disabled (:status conn))
+  (if (or (nil? conn) (= :disabled (:status conn)))
     {:status :disabled}
     ((require-client-fn! conn :close-fn))))

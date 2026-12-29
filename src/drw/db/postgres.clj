@@ -85,9 +85,19 @@
   (cond
     (nil? v) nil
     (instance? Timestamp v) (Date/from (.toInstant ^Timestamp v))
+    (instance? Instant v) (Date/from ^Instant v)
     (instance? Date v) v
     (string? v) (Date/from (Instant/parse v))
     :else v))
+
+(defn- ->iso-string [v]
+  (cond
+    (nil? v) nil
+    (instance? Instant v) (.toString ^Instant v)
+    (instance? Timestamp v) (.toString (.toInstant ^Timestamp v))
+    (instance? Date v) (.toString (.toInstant ^Date v))
+    (string? v) v
+    :else (throw (ex-info "Unsupported timestamp value" {:value v}))))
 
 (defn- kw->str [v]
   (cond
@@ -191,7 +201,7 @@
      :dispute/resolution-summary (:resolution_summary r)
      :dispute/resolved-at (ts->date (:resolved_at r))}))
 
-(defn- dispute->snapshot-map [entity]
+(defn dispute->snapshot-map [entity]
   {:id (str (:dispute/id entity))
    :tenant_id (str (:dispute/tenant-id entity))
    :reference (:dispute/reference entity)
@@ -203,15 +213,15 @@
    :severity (kw->str (:dispute/severity entity))
    :monetary_impact_cents (long (or (:dispute/monetary-impact-cents entity) 0))
    :currency (:dispute/currency entity)
-   :sla_due_at (some-> (:dispute/sla-due-at entity) .toInstant .toString)
+   :sla_due_at (->iso-string (:dispute/sla-due-at entity))
    :assigned_user_id (some-> (:dispute/assigned-user-id entity) str)
-   :assigned_at (some-> (:dispute/assigned-at entity) .toInstant .toString)
+   :assigned_at (->iso-string (:dispute/assigned-at entity))
    :workflow_execution_id (:dispute/workflow-execution-id entity)
-   :created_at (some-> (:dispute/created-at entity) .toInstant .toString)
+   :created_at (->iso-string (:dispute/created-at entity))
    :created_by (kw->str (:dispute/created-by entity))
    :created_by_user_id (some-> (:dispute/created-by-user-id entity) str)
    :resolution_summary (:dispute/resolution-summary entity)
-   :resolved_at (some-> (:dispute/resolved-at entity) .toInstant .toString)})
+   :resolved_at (->iso-string (:dispute/resolved-at entity))})
 
 (defn- snapshot-map->dispute [m]
   (when m
@@ -389,58 +399,61 @@
     (->ts (or (:tenant/created-at tenant) (Date/from (Instant/now))))]))
 
 (defn- upsert-dispute-tx! [tx entity]
-  (jdbc/execute!
-   tx
-   ["INSERT INTO disputes
-     (id, tenant_id, reference, counterparty_id, title, description, status,
-      category, severity, monetary_impact_cents, currency, sla_due_at,
-      assigned_user_id, assigned_at, workflow_execution_id, created_at,
-      created_by, created_by_user_id, resolution_summary, resolved_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-     ON CONFLICT (id) DO UPDATE SET
-       reference = EXCLUDED.reference,
-       counterparty_id = EXCLUDED.counterparty_id,
-       title = EXCLUDED.title,
-       description = EXCLUDED.description,
-       status = EXCLUDED.status,
-       category = EXCLUDED.category,
-       severity = EXCLUDED.severity,
-       monetary_impact_cents = EXCLUDED.monetary_impact_cents,
-       currency = EXCLUDED.currency,
-       sla_due_at = EXCLUDED.sla_due_at,
-       assigned_user_id = EXCLUDED.assigned_user_id,
-       assigned_at = EXCLUDED.assigned_at,
-       workflow_execution_id = EXCLUDED.workflow_execution_id,
-       resolution_summary = EXCLUDED.resolution_summary,
-       resolved_at = EXCLUDED.resolved_at"
-    (->uuid (:dispute/id entity))
-    (->uuid (:dispute/tenant-id entity))
-    (:dispute/reference entity)
-    (->uuid (:dispute/counterparty-id entity))
-    (:dispute/title entity)
-    (or (:dispute/description entity) "")
-    (kw->str (:dispute/status entity))
-    (kw->str (:dispute/category entity))
-    (kw->str (:dispute/severity entity))
-    (long (or (:dispute/monetary-impact-cents entity) 0))
-    (:dispute/currency entity)
-    (->ts (:dispute/sla-due-at entity))
-    (->uuid (:dispute/assigned-user-id entity))
-    (->ts (:dispute/assigned-at entity))
-    (:dispute/workflow-execution-id entity)
-    (->ts (or (:dispute/created-at entity) (Date/from (Instant/now))))
-    (kw->str (or (:dispute/created-by entity) :user))
-    (->uuid (:dispute/created-by-user-id entity))
-    (:dispute/resolution-summary entity)
-    (->ts (:dispute/resolved-at entity))])
-  (jdbc/execute!
-   tx
-   ["INSERT INTO dispute_history (dispute_id, tenant_id, recorded_at, snapshot)
-     VALUES (?, ?, ?, ?)"
-    (->uuid (:dispute/id entity))
-    (->uuid (:dispute/tenant-id entity))
-    (->ts (Date/from (Instant/now)))
-    (->jsonb (dispute->snapshot-map entity))]))
+  (when (jdbc/execute-one!
+         tx
+         ["INSERT INTO disputes
+           (id, tenant_id, reference, counterparty_id, title, description, status,
+            category, severity, monetary_impact_cents, currency, sla_due_at,
+            assigned_user_id, assigned_at, workflow_execution_id, created_at,
+            created_by, created_by_user_id, resolution_summary, resolved_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT (id) DO UPDATE SET
+             reference = EXCLUDED.reference,
+             counterparty_id = EXCLUDED.counterparty_id,
+             title = EXCLUDED.title,
+             description = EXCLUDED.description,
+             status = EXCLUDED.status,
+             category = EXCLUDED.category,
+             severity = EXCLUDED.severity,
+             monetary_impact_cents = EXCLUDED.monetary_impact_cents,
+             currency = EXCLUDED.currency,
+             sla_due_at = EXCLUDED.sla_due_at,
+             assigned_user_id = EXCLUDED.assigned_user_id,
+             assigned_at = EXCLUDED.assigned_at,
+             workflow_execution_id = EXCLUDED.workflow_execution_id,
+             resolution_summary = EXCLUDED.resolution_summary,
+             resolved_at = EXCLUDED.resolved_at
+           WHERE disputes.tenant_id = EXCLUDED.tenant_id
+           RETURNING id"
+          (->uuid (:dispute/id entity))
+          (->uuid (:dispute/tenant-id entity))
+          (:dispute/reference entity)
+          (->uuid (:dispute/counterparty-id entity))
+          (:dispute/title entity)
+          (or (:dispute/description entity) "")
+          (kw->str (:dispute/status entity))
+          (kw->str (:dispute/category entity))
+          (kw->str (:dispute/severity entity))
+          (long (or (:dispute/monetary-impact-cents entity) 0))
+          (:dispute/currency entity)
+          (->ts (:dispute/sla-due-at entity))
+          (->uuid (:dispute/assigned-user-id entity))
+          (->ts (:dispute/assigned-at entity))
+          (:dispute/workflow-execution-id entity)
+          (->ts (or (:dispute/created-at entity) (Date/from (Instant/now))))
+          (kw->str (or (:dispute/created-by entity) :user))
+          (->uuid (:dispute/created-by-user-id entity))
+          (:dispute/resolution-summary entity)
+          (->ts (:dispute/resolved-at entity))]
+         qopts)
+    (jdbc/execute!
+     tx
+     ["INSERT INTO dispute_history (dispute_id, tenant_id, recorded_at, snapshot)
+       VALUES (?, ?, ?, ?)"
+      (->uuid (:dispute/id entity))
+      (->uuid (:dispute/tenant-id entity))
+      (->ts (Date/from (Instant/now)))
+      (->jsonb (dispute->snapshot-map entity))])))
 
 (defrecord PostgresStore [ds]
   store/DomainStore
@@ -532,7 +545,8 @@
          kind = EXCLUDED.kind,
          tax_id = EXCLUDED.tax_id,
          country_code = EXCLUDED.country_code,
-         external_refs = EXCLUDED.external_refs"
+         external_refs = EXCLUDED.external_refs
+       WHERE counterparties.tenant_id = EXCLUDED.tenant_id"
       (->uuid (:counterparty/id entity))
       (->uuid (:counterparty/tenant-id entity))
       (:counterparty/canonical-name entity)
@@ -642,7 +656,7 @@
                   ["SELECT snapshot
                     FROM dispute_history
                     WHERE tenant_id = ? AND dispute_id = ? AND recorded_at <= ?
-                    ORDER BY version_id DESC
+                    ORDER BY recorded_at DESC, version_id DESC
                     LIMIT 1"
                    (->uuid tenant-id) (->uuid dispute-id) (->ts as-of-date)]
                   qopts)]
@@ -701,7 +715,8 @@
          category = EXCLUDED.category,
          raw_payload = EXCLUDED.raw_payload,
          monetary_impact_cents = EXCLUDED.monetary_impact_cents,
-         currency = EXCLUDED.currency"
+         currency = EXCLUDED.currency
+       WHERE exceptions.tenant_id = EXCLUDED.tenant_id"
       (->uuid (:exception/id entity))
       (->uuid (:exception/dispute-id entity))
       (->uuid (:exception/tenant-id entity))
@@ -761,7 +776,8 @@
          rationale = EXCLUDED.rationale,
          status = EXCLUDED.status,
          decided_by_user_id = EXCLUDED.decided_by_user_id,
-         decided_at = EXCLUDED.decided_at"
+         decided_at = EXCLUDED.decided_at
+       WHERE correlations.tenant_id = EXCLUDED.tenant_id"
       (->uuid (:correlation/id entity))
       (->uuid (:correlation/tenant-id entity))
       (->uuid (:correlation/new-exception-id entity))
@@ -814,7 +830,8 @@
          config = EXCLUDED.config,
          cursor = EXCLUDED.cursor,
          last_successful_pull_at = EXCLUDED.last_successful_pull_at,
-         last_error = EXCLUDED.last_error"
+         last_error = EXCLUDED.last_error
+       WHERE ingestion_sources.tenant_id = EXCLUDED.tenant_id"
       (->uuid (:ingestion-source/id entity))
       (->uuid (:ingestion-source/tenant-id entity))
       (kw->str (:ingestion-source/source-system entity))
@@ -863,7 +880,8 @@
          source_refs = EXCLUDED.source_refs,
          finished_at = EXCLUDED.finished_at,
          cursor = EXCLUDED.cursor,
-         error = EXCLUDED.error"
+         error = EXCLUDED.error
+       WHERE ingestion_runs.tenant_id = EXCLUDED.tenant_id"
       (->uuid (:ingestion-run/id entity))
       (->uuid (:ingestion-run/tenant-id entity))
       (kw->str (:ingestion-run/source-system entity))
@@ -914,7 +932,8 @@
          description = EXCLUDED.description,
          workflow_engine_workflow_id = EXCLUDED.workflow_engine_workflow_id,
          required_inputs_schema = EXCLUDED.required_inputs_schema,
-         is_active = EXCLUDED.is_active"
+         is_active = EXCLUDED.is_active
+       WHERE playbooks.tenant_id = EXCLUDED.tenant_id"
       (->uuid (:playbook/id entity))
       (->uuid (:playbook/tenant-id entity))
       (:playbook/code entity)
@@ -948,7 +967,8 @@
          storage_path = EXCLUDED.storage_path,
          content_sha256 = EXCLUDED.content_sha256,
          failed_at = EXCLUDED.failed_at,
-         error = EXCLUDED.error"
+         error = EXCLUDED.error
+       WHERE reports.tenant_id = EXCLUDED.tenant_id"
       (->uuid (:report/id entity))
       (->uuid (:report/tenant-id entity))
       (->uuid (:report/dispute-id entity))
@@ -1081,6 +1101,24 @@
      ["INSERT INTO hub_deliveries (tenant_id, delivery_id)
        VALUES (?, ?)
        ON CONFLICT (tenant_id, delivery_id) DO NOTHING"
+      (->uuid tenant-id) (str delivery-id)])
+    :ok)
+
+  (claim-hub-delivery! [_ tenant-id delivery-id]
+    (some?
+     (jdbc/execute-one!
+      ds
+      ["INSERT INTO hub_deliveries (tenant_id, delivery_id)
+        VALUES (?, ?)
+        ON CONFLICT (tenant_id, delivery_id) DO NOTHING
+        RETURNING delivery_id"
+       (->uuid tenant-id) (str delivery-id)]
+      qopts)))
+
+  (release-hub-delivery! [_ tenant-id delivery-id]
+    (jdbc/execute!
+     ds
+     ["DELETE FROM hub_deliveries WHERE tenant_id = ? AND delivery_id = ?"
       (->uuid tenant-id) (str delivery-id)])
     :ok)
 

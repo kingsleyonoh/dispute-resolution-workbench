@@ -20,10 +20,13 @@
             [drw.tenants.store :as tenants]
             [next.jdbc :as jdbc])
   (:import [com.sun.net.httpserver HttpExchange HttpHandler HttpServer]
+           [com.zaxxer.hikari HikariDataSource]
            [java.net InetSocketAddress URI]
            [java.net.http HttpClient HttpRequest HttpRequest$BodyPublishers
             HttpResponse$BodyHandlers]
            [java.nio.charset StandardCharsets]
+           [java.sql Timestamp]
+           [java.time Instant]
            [java.util Date UUID]))
 
 (defn- http-req
@@ -103,16 +106,32 @@
           port1 31570
           port2 31571]
       (try
-        (testing "SQL migrations are idempotent"
+        (testing "SQL migrations are idempotent and safe under concurrent replica boots"
           (let [ds (postgres/start-datasource! base-cfg)]
             (try
               (let [first-run (migrations/migrate! ds)
-                    second-run (migrations/migrate! ds)]
+                    second-run (migrations/migrate! ds)
+                    concurrent-futs (doall (repeatedly 6 #(future (migrations/migrate! ds))))
+                    concurrent-results (mapv deref concurrent-futs)]
                 (is (= :ok (:status first-run)))
                 (is (= :ok (:status second-run)))
-                (is (empty? (:applied second-run))))
+                (is (empty? (:applied second-run)))
+                (is (every? #(= :ok (:status %)) concurrent-results))
+                (is (every? #(empty? (:applied %)) concurrent-results)))
               (finally
                 (postgres/stop-datasource! ds)))))
+
+        (testing "use-postgres! closes prior owned HikariCP datasource before swapping"
+          (let [{prev-ds :datasource} (state/configure-postgres! base-cfg)
+                external-ds (postgres/start-datasource! base-cfg)]
+            (try
+              (is (false? (.isClosed ^HikariDataSource prev-ds)))
+              (state/use-postgres! external-ds)
+              (is (true? (.isClosed ^HikariDataSource prev-ds))
+                  "Previous owned HikariCP pool must be closed by use-postgres!")
+              (finally
+                (state/close-store!)
+                (postgres/stop-datasource! external-ds)))))
 
         ;; Start Instance #1 backed by real PostgreSQL
         (ratelimit/reset-limits!)
@@ -261,6 +280,12 @@
             ;; SHUT DOWN INSTANCE #1 COMPLETELY (closes HikariCP pool & clears store ref!)
             (server/stop! srv1)
 
+            (testing "late active-store call after close-store! throws instead of opening an unowned pool"
+              (is (thrown-with-msg?
+                   clojure.lang.ExceptionInfo
+                   #"closed"
+                   (state/active-store))))
+
             ;; START INSTANCE #2 COMPLETELY FRESH AGAINST SAME POSTGRES DB!
             (ratelimit/reset-limits!)
             (let [srv2 (server/start! (assoc base-cfg :port port2))]
@@ -289,12 +314,44 @@
                     (is (= "Resolved via PG test" (:dispute/resolution-summary reloaded)))
                     (is (= 5000 (:dispute/monetary-impact-cents reloaded))))
 
-                  ;; Immutable as-of history persisted across restart
+                  ;; Immutable as-of history persisted across restart (Date and Instant)
                   (let [hist (disputes/history tenant-id (:dispute/id d1))
-                        open-snap (disputes/as-of tenant-id (:dispute/id d1) as-of-open)]
+                        open-snap (disputes/as-of tenant-id (:dispute/id d1) as-of-open)
+                        open-snap-instant (disputes/as-of tenant-id (:dispute/id d1) (.toInstant as-of-open))]
                     (is (>= (count hist) 4))
                     (is (= :open (:dispute/status open-snap)))
-                    (is (= (:dispute/reference d1) (:dispute/reference open-snap))))
+                    (is (= (:dispute/reference d1) (:dispute/reference open-snap)))
+                    (is (= :open (:dispute/status open-snap-instant))))
+
+                  ;; Cross-tenant ON CONFLICT defense-in-depth never overwrites another tenant's row
+                  (let [other-tenant-id (UUID/randomUUID)
+                        tampered (assoc (disputes/get-by-id tenant-id (:dispute/id d1))
+                                        :dispute/tenant-id other-tenant-id
+                                        :dispute/title "Cross-tenant hijack attempt")]
+                    (state/put-dispute! tampered)
+                    (is (= "Durable PG Dispute"
+                           (:dispute/title (disputes/get-by-id tenant-id (:dispute/id d1))))))
+
+                  ;; Concurrent hub_deliveries replay over HTTP against Postgres never 409s
+                  (let [conc-body "{\"source_system\":\"invoice-recon\",\"source_ref\":\"PG-HUB-CONC-1\",\"kind\":\"invoice-discrepancy\",\"currency\":\"EUR\",\"observed_at\":\"2026-12-28T10:00:00Z\"}"
+                        conc-ts (str (quot (System/currentTimeMillis) 1000))
+                        conc-deliv "pg-deliv-conc-1"
+                        conc-sig (hmac/signature hub-secret (hmac/signed-message conc-ts conc-deliv conc-body))
+                        conc-futs (doall
+                                   (repeatedly
+                                    6
+                                    #(future
+                                       (http-req "POST" (str "http://127.0.0.1:" port2 "/api/exceptions/from-hub")
+                                                 conc-body
+                                                 {"Content-Type" "application/json"
+                                                  "X-Hub-Tenant-Slug" tenant-slug
+                                                  "X-Hub-Timestamp" conc-ts
+                                                  "X-Hub-Delivery-Id" conc-deliv
+                                                  "X-Hub-Signature-256" conc-sig}))))
+                        conc-statuses (mapv #(.statusCode @%) conc-futs)]
+                    (is (= 1 (count (filter #{201} conc-statuses))))
+                    (is (= 5 (count (filter #{200} conc-statuses))))
+                    (is (not-any? #{409} conc-statuses)))
 
                   ;; Timeline persisted
                   (is (some #(= "Persisted note" (:timeline/body %))
@@ -374,9 +431,35 @@
                       (finally
                         (postgres/stop-datasource! ds)))))
                 (finally
-                  (server/stop! srv2))))))
+                  (server/stop! srv2)
+                  (state/init-from-env!))))))
         (finally
           (.stop ^HttpServer (:server mock) 0))))
     (testing "without DATABASE_URL configured, explicit memory fallback remains healthy for standalone unit runs"
       (is (= :memory (state/store-kind)))
       (is (= :up (:status (state/health-check!)))))))
+
+(deftest dispute-snapshot-map-handles-timestamp-instant-and-date
+  (let [inst (Instant/parse "2026-12-28T10:15:30Z")
+        ts (Timestamp/from inst)
+        dt (Date/from inst)
+        entity {:dispute/id (UUID/randomUUID)
+                :dispute/tenant-id (UUID/randomUUID)
+                :dispute/reference "DRW-2026-00001"
+                :dispute/title "Instant and Timestamp test"
+                :dispute/description "Verifies coercion"
+                :dispute/status :open
+                :dispute/category :billing
+                :dispute/severity :medium
+                :dispute/monetary-impact-cents 100
+                :dispute/currency "EUR"
+                :dispute/sla-due-at inst
+                :dispute/assigned-at ts
+                :dispute/created-at dt
+                :dispute/created-by :user
+                :dispute/resolved-at inst}
+        snap (postgres/dispute->snapshot-map entity)]
+    (is (= "2026-12-28T10:15:30Z" (:sla_due_at snap)))
+    (is (= "2026-12-28T10:15:30Z" (:assigned_at snap)))
+    (is (= "2026-12-28T10:15:30Z" (:created_at snap)))
+    (is (= "2026-12-28T10:15:30Z" (:resolved_at snap)))))
