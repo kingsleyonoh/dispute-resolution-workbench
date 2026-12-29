@@ -9,16 +9,14 @@
 (defn render []
   (str/join
    "\n"
-   [(line "# HELP drw_disputes_total Total disputes in memory" "")
+   [(line "# HELP drw_disputes_total Total disputes" "")
     (line "# TYPE drw_disputes_total gauge" "")
-    (line "drw_disputes_total" (count @state/disputes*))
-    (line "# HELP drw_open_disputes_total Open disputes in memory" "")
+    (line "drw_disputes_total" (state/dispute-count))
+    (line "# HELP drw_open_disputes_total Open disputes" "")
     (line "# TYPE drw_open_disputes_total gauge" "")
     (line "drw_open_disputes_total"
-          (count (remove #(contains? disputes/terminal-statuses
-                                     (:dispute/status %))
-                         (vals @state/disputes*))))
-    (line "# HELP drw_ingestion_sources_total Ingestion sources in memory" "")
+          (state/open-dispute-count disputes/terminal-statuses))
+    (line "# HELP drw_ingestion_sources_total Ingestion sources" "")
     (line "# TYPE drw_ingestion_sources_total gauge" "")
-    (line "drw_ingestion_sources_total" (count @state/ingestion-sources*))
+    (line "drw_ingestion_sources_total" (state/ingestion-source-count))
     ""]))

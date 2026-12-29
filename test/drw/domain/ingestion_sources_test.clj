@@ -1,6 +1,7 @@
 (ns drw.domain.ingestion-sources-test
-  (:require [clojure.test :refer [deftest is]]
+  (:require [clojure.test :refer [deftest is testing]]
             [drw.domain.ingestion-sources :as ingestion]
+            [drw.domain.ingestion-url :as ingestion-url]
             [drw.domain.state :as state]
             [drw.fixtures :as fixtures]
             [drw.jobs.contract-lifecycle-backfill :as contract-poll]
@@ -142,3 +143,45 @@
            (get-in failed-run [:ingestion-run/error :reason])))
     (is (= 1 (count (ingestion/list-runs tenant-a {}))))
     (is (= 1 (count (ingestion/list-runs tenant-b {}))))))
+
+(deftest private-host-blocks-zero-cgnat-ipv6-loopback-mapped-ula-and-link-local
+  (testing "blocked private, unspecified, CGNAT, and IPv6 addresses"
+    (doseq [host ["localhost"
+                  "0.0.0.0"
+                  "0.1.2.3"
+                  "127.0.0.1"
+                  "10.0.0.1"
+                  "172.16.0.1"
+                  "172.31.255.254"
+                  "192.168.1.10"
+                  "169.254.169.254"
+                  "100.64.0.1"
+                  "100.127.255.254"
+                  "::1"
+                  "[::1]"
+                  "[::]"
+                  "[::ffff:127.0.0.1]"
+                  "::ffff:127.0.0.1"
+                  "[::ffff:10.0.0.5]"
+                  "[::ffff:100.64.1.2]"
+                  "[::ffff:0.0.0.0]"
+                  "[fc00::1]"
+                  "[fd12:3456:789a::1]"
+                  "[fe80::1]"
+                  "[fe80::1%eth0]"
+                  "[febf::abcd]"
+                  "service.local"]]
+      (is (true? (ingestion-url/private-host? host))
+          (str "Expected private-host? to block: " host))))
+
+  (testing "allows public IPv4, IPv6, and external domain hosts"
+    (doseq [host ["api.example.com"
+                  "8.8.8.8"
+                  "100.63.255.255"
+                  "100.128.0.1"
+                  "172.15.255.255"
+                  "172.32.0.1"
+                  "[2001:db8::1]"
+                  "2606:4700:4700::1111"]]
+      (is (false? (ingestion-url/private-host? host))
+          (str "Expected private-host? to allow: " host)))))

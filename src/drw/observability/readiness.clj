@@ -1,10 +1,11 @@
 (ns drw.observability.readiness
   (:require [drw.domain.ingestion-sources :as ingestion]
-            [drw.fixtures :as fixtures]))
+            [drw.domain.state :as state]
+            [drw.tenants.store :as tenants]))
 
 (defn- tenant-ids [cfg]
   (mapv :tenant/id (or (:tenant-source cfg)
-                       (fixtures/load-tenants))))
+                       (tenants/list-tenants))))
 
 (defn- enabled? [source]
   (:ingestion-source/is-enabled source))
@@ -27,12 +28,25 @@
    :last_successful_pull_at
    (some-> (:ingestion-source/last-successful-pull-at source) str)})
 
+(defn- store-check []
+  (try
+    (let [res (state/health-check!)]
+      {:ready (= :up (:status res))
+       :backend (name (or (:backend res) :unknown))})
+    (catch Exception ex
+      {:ready false
+       :error (.getMessage ex)})))
+
 (defn ready-summary [cfg opts]
   (let [now (or (:now opts) (java.util.Date.))
-        sources (mapcat #(ingestion/list-sources % cfg) (tenant-ids cfg))
+        db (store-check)
+        sources (if (:ready db)
+                  (mapcat #(ingestion/list-sources % cfg) (tenant-ids cfg))
+                  [])
         statuses (mapv #(source-status now %) sources)
-        ready? (every? :ready statuses)]
+        ready? (and (:ready db) (every? :ready statuses))]
     {:status (if ready? "ready" "not_ready")
      :ready ready?
      :checks {:app true
+              :store db
               :adapters statuses}}))

@@ -20,17 +20,10 @@
     (require-field! attrs field)))
 
 (defn list-by-tenant [tenant-id filters]
-  (let [items (scope/filter-by-tenant (vals @state/playbooks*)
-                                      tenant-id
-                                      :playbook/tenant-id)]
-    (cond->> items
-      (some? (:active? filters))
-      (filter #(= (:active? filters) (:playbook/is-active %)))
-      true vec)))
+  (state/list-playbooks tenant-id filters))
 
 (defn get-by-id [tenant-id playbook-id]
-  (some #(when (= playbook-id (:playbook/id %)) %)
-        (list-by-tenant tenant-id {})))
+  (state/get-playbook tenant-id playbook-id))
 
 (defn- duplicate-code? [tenant-id code id]
   (some #(and (= code (:playbook/code %))
@@ -83,7 +76,7 @@
                            (:playbook/id entity))
       (reject! "playbook code already exists"
                {:type :playbook/duplicate-code}))
-    (swap! state/playbooks* assoc (:playbook/id entity) entity)
+    (state/put-playbook! entity)
     (audit! tenant-id
             (if before "playbook.updated" "playbook.created")
             entity before entity actor)
@@ -94,6 +87,6 @@
                    (reject! "playbook not found"
                             {:type :playbook/not-found}))
         after (assoc before :playbook/is-active false)]
-    (swap! state/playbooks* assoc playbook-id after)
+    (state/put-playbook! after)
     (audit! tenant-id "playbook.disabled" after before after actor)
     after))

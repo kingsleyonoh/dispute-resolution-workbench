@@ -17,7 +17,7 @@
   (b/compile-clj {:basis @basis
                   :src-dirs ["src"]
                   :class-dir class-dir
-                  :ns-compile '[drw.core]})
+                  :ns-compile '[drw.core drw.http.server]})
   (b/uber {:class-dir class-dir
            :uber-file uber-file
            :basis @basis

@@ -104,9 +104,18 @@
                ratio (/ (abs (- (double incoming) (double candidate))) denom)]
            (<= ratio (:amount-tolerance cfg))))))
 
+(defn- to-millis [value]
+  (cond
+    (nil? value) nil
+    (instance? java.util.Date value) (.getTime ^java.util.Date value)
+    (instance? java.time.Instant value) (.toEpochMilli ^java.time.Instant value)
+    (string? value) (.toEpochMilli (java.time.Instant/parse value))
+    :else nil))
+
 (defn- hours-between [a b]
-  (when (and a b)
-    (/ (abs (- (.getTime a) (.getTime b))) 3600000.0)))
+  (when-let [ta (to-millis a)]
+    (when-let [tb (to-millis b)]
+      (/ (abs (- ta tb)) 3600000.0))))
 
 (defn- within-date? [exception dispute cfg]
   (when-let [hours (hours-between (observed-at exception)

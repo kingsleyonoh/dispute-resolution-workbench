@@ -1,14 +1,12 @@
 (ns drw.tenants.store
   (:require [clojure.string :as str]
-            [drw.audit.recorder :as recorder]
+            [drw.db.store :as db-store]
+            [drw.domain.state :as state]
             [drw.fixtures :as fixtures])
   (:import [java.security MessageDigest SecureRandom]
            [java.time Instant]
            [java.util UUID]))
 
-(defonce tenants* (atom {}))
-(defonce prefixes* (atom {}))
-(defonce audit-log* (atom []))
 (def secure-random (SecureRandom.))
 
 (defn- bytes->hex [bytes]
@@ -47,22 +45,18 @@
     (if (str/blank? slug) "tenant" slug)))
 
 (defn- unique-slug [base tenants]
-  (let [existing (set (map :tenant/slug (vals tenants)))]
+  (let [existing (set (map :tenant/slug tenants))]
     (loop [candidate base
            n 2]
       (if (contains? existing candidate)
         (recur (str base "-" n) (inc n))
         candidate))))
 
+(defn list-tenants []
+  (db-store/list-tenants (state/active-store)))
+
 (defn reset-store! []
-  (let [tenants (into {} (map (juxt :tenant/id identity)) (fixtures/load-tenants))
-        prefixes (into {} (keep (fn [[id tenant]]
-                                  (when-let [prefix (:tenant/api-key-prefix tenant)]
-                                    [prefix id])))
-                       tenants)]
-    (clojure.core/reset! tenants* tenants)
-    (clojure.core/reset! prefixes* prefixes)
-    (clojure.core/reset! audit-log* [])))
+  (db-store/reset-tenants! (state/active-store) (fixtures/load-tenants)))
 
 (defn tenant-profile [tenant]
   {:id (str (:tenant/id tenant))
@@ -79,9 +73,7 @@
    :apiKey api-key})
 
 (defn record-audit! [event]
-  (let [tx (recorder/audit-tx event)]
-    (swap! audit-log* into tx)
-    tx))
+  (state/append-audit! event))
 
 (defn register-tenant! [{:keys [name legal-name]} cfg]
   (when (str/blank? name)
@@ -94,41 +86,41 @@
         now (java.util.Date/from (Instant/now))
         tenant {:tenant/id id
                 :tenant/name name
-                :tenant/slug (unique-slug (slugify name) @tenants*)
+                :tenant/slug (unique-slug (slugify name) (list-tenants))
                 :tenant/api-key-hash (api-key-hash api-key)
                 :tenant/api-key-prefix prefix
                 :tenant/legal-name (or legal-name name)
                 :tenant/display-name name
                 :tenant/is-active true
                 :tenant/created-at now}]
-    (swap! tenants* assoc id tenant)
-    (swap! prefixes* assoc prefix id)
+    (db-store/put-tenant! (state/active-store) tenant)
     (record-audit! {:tenant-id id
                     :actor-kind :system
                     :actor-id "self-registration"
-                    :action :tenant.registered
+                    :action "tenant.registered"
                     :entity-kind :tenant
                     :entity-id id
                     :after-state (tenant-profile tenant)})
     {:tenant tenant :api-key api-key}))
 
 (defn tenant-by-id [tenant-id]
-  (get @tenants* tenant-id))
+  (db-store/get-tenant-by-id (state/active-store) tenant-id))
 
 (defn tenant-by-slug [slug]
-  (some #(when (= slug (:tenant/slug %)) %) (vals @tenants*)))
+  (db-store/get-tenant-by-slug (state/active-store) slug))
 
 (defn tenant-by-api-key [api-key]
   (let [prefix (when-not (str/blank? api-key) (api-key-prefix api-key))
-        tenant-id (get @prefixes* prefix)
-        tenant (get @tenants* tenant-id)
+        tenant (when prefix (db-store/get-tenant-by-prefix (state/active-store) prefix))
         stored-hash (or (:tenant/api-key-hash tenant) dummy-hash)
         presented-hash (if (str/blank? api-key) dummy-hash (api-key-hash api-key))]
     (when (and tenant (constant-time= stored-hash presented-hash))
       tenant)))
 
 (defn disable-tenant! [tenant-id]
-  (swap! tenants* update tenant-id assoc :tenant/is-active false))
+  (when-let [tenant (tenant-by-id tenant-id)]
+    (db-store/put-tenant! (state/active-store)
+                          (assoc tenant :tenant/is-active false))))
 
 (defn rotate-api-key! [tenant-id cfg]
   (let [api-key (generate-api-key cfg)
@@ -137,19 +129,13 @@
         tenant-after (assoc tenant-before
                             :tenant/api-key-hash (api-key-hash api-key)
                             :tenant/api-key-prefix prefix)]
-    (swap! tenants* assoc tenant-id tenant-after)
-    (swap! prefixes*
-           (fn [prefixes]
-             (-> (into {} (remove (fn [[_ id]] (= id tenant-id))) prefixes)
-                 (assoc prefix tenant-id))))
+    (db-store/put-tenant! (state/active-store) tenant-after)
     (record-audit! {:tenant-id tenant-id
                     :actor-kind :api-key
                     :actor-id (:tenant/api-key-prefix tenant-before)
-                    :action :tenant.api-key-rotated
+                    :action "tenant.api-key-rotated"
                     :entity-kind :tenant
                     :entity-id tenant-id
                     :before-state {:api-key-prefix (:tenant/api-key-prefix tenant-before)}
                     :after-state {:api-key-prefix prefix}})
     {:tenant tenant-after :api-key api-key}))
-
-(reset-store!)

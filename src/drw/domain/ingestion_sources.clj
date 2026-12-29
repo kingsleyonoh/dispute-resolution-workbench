@@ -52,10 +52,7 @@
   source-system)
 
 (defn- existing-source [tenant-id source-system]
-  (some #(when (and (= tenant-id (:ingestion-source/tenant-id %))
-                    (= source-system (:ingestion-source/source-system %)))
-           %)
-        (vals @state/ingestion-sources*)))
+  (state/get-ingestion-source-by-system tenant-id source-system))
 
 (defn- source-config [cfg spec]
   {:base-url (get cfg (:url-key spec))
@@ -92,8 +89,7 @@
   (require-source-system! (source-registry cfg) source-system)
   (or (existing-source tenant-id source-system)
       (let [source (default-source tenant-id source-system cfg)]
-        (swap! state/ingestion-sources*
-               assoc (:ingestion-source/id source) source)
+        (state/put-ingestion-source! source)
         source)))
 
 (defn list-sources [tenant-id cfg]
@@ -125,8 +121,7 @@
                     (reject! "ingestion source not found"
                              {:type :ingestion-source/not-found}))
          updated (apply-settings source settings cfg)]
-     (swap! state/ingestion-sources*
-            assoc (:ingestion-source/id updated) updated)
+     (state/put-ingestion-source! updated)
      updated)))
 
 (defn save-settings-by-system! [tenant-id source-system settings cfg]
@@ -177,19 +172,20 @@
    :ingestion-run/error (:error job-result)})
 
 (defn- update-source-after-run [source run]
-  (let [source-id (:ingestion-source/id source)]
-    (swap! state/ingestion-sources*
-           update source-id
-           (fn [current]
-             (cond-> (assoc current :ingestion-source/cursor
-                            (:ingestion-run/cursor run))
-               (= :succeeded (:ingestion-run/status run))
-               (assoc :ingestion-source/last-successful-pull-at
-                      (:ingestion-run/finished-at run)
-                      :ingestion-source/last-error nil)
-               (= :failed (:ingestion-run/status run))
-               (assoc :ingestion-source/last-error
-                      (:ingestion-run/error run)))))))
+  (let [current (or (state/get-ingestion-source
+                     (:ingestion-source/tenant-id source)
+                     (:ingestion-source/id source))
+                    source)
+        updated (cond-> (assoc current :ingestion-source/cursor
+                               (:ingestion-run/cursor run))
+                  (= :succeeded (:ingestion-run/status run))
+                  (assoc :ingestion-source/last-successful-pull-at
+                         (:ingestion-run/finished-at run)
+                         :ingestion-source/last-error nil)
+                  (= :failed (:ingestion-run/status run))
+                  (assoc :ingestion-source/last-error
+                         (:ingestion-run/error run)))]
+    (state/put-ingestion-source! updated)))
 
 (defn- disabled-result [source]
   {:tenant-id (:ingestion-source/tenant-id source)
@@ -222,16 +218,9 @@
                   (pull-opts cfg source)))
         finished (now-date)
         run (run-record result started finished)]
-    (swap! state/ingestion-runs* assoc (:ingestion-run/id run) run)
+    (state/put-ingestion-run! run)
     (update-source-after-run source run)
     run))
 
-(defn list-runs [tenant-id {:keys [source-system status]}]
-  (->> (vals @state/ingestion-runs*)
-       (filter #(= tenant-id (:ingestion-run/tenant-id %)))
-       (filter #(or (nil? source-system)
-                    (= source-system (:ingestion-run/source-system %))))
-       (filter #(or (nil? status)
-                    (= status (:ingestion-run/status %))))
-       (sort-by :ingestion-run/started-at #(compare %2 %1))
-       vec))
+(defn list-runs [tenant-id filters]
+  (state/list-ingestion-runs tenant-id filters))

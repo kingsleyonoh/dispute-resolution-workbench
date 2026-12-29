@@ -16,10 +16,8 @@
    :webhook-engine-enabled false})
 
 (defn- mark-success! [source instant]
-  (swap! state/ingestion-sources*
-         assoc-in [(:ingestion-source/id source)
-                   :ingestion-source/last-successful-pull-at]
-         instant))
+  (state/put-ingestion-source!
+   (assoc source :ingestion-source/last-successful-pull-at instant)))
 
 (deftest stale-source-detector-emits-hub-events-for-enabled-stale-sources
   (state/reset-store!)

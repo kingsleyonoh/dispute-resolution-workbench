@@ -1,5 +1,5 @@
 (ns drw.ecosystem.nats-connection-test
-  (:require [clojure.test :refer [deftest is]]
+  (:require [clojure.test :refer [deftest is testing]]
             [drw.ecosystem.nats-connection :as nats]))
 
 (deftest disabled-nats-connection-does-not-call-client-factory
@@ -60,3 +60,46 @@
        (nats/connect! {:nats-enabled true
                        :nats-url ""
                        :nats-connect-fn (fn [_] {})}))))
+
+(deftest real-jnats-publish-and-subscribe-when-nats-url-configured
+  (if-let [nats-url (not-empty (System/getenv "NATS_URL"))]
+    (testing "real jnats transport connects, subscribes, publishes, and closes cleanly"
+      (let [received (promise)
+            conn (nats/connect! {:nats-enabled true
+                                 :nats-url nats-url
+                                 :nats-stream-name "ECOSYSTEM_EVENTS"})]
+        (try
+          (is (= :connected (:status conn)))
+          (is (= {:status :subscribed :subject "drw.test.obligation.breached"}
+                 (nats/subscribe! conn
+                                  "drw.test.obligation.breached"
+                                  #(deliver received %))))
+          (is (= {:status :published :subject "drw.test.obligation.breached"}
+                 (nats/publish! conn
+                                "drw.test.obligation.breached"
+                                {:obligation_id "OBL-LIVE-1" :currency "EUR"})))
+          (let [msg (deref received 5000 :timeout)]
+            (is (not= :timeout msg))
+            (is (= "drw.test.obligation.breached" (:subject msg)))
+            (is (= "OBL-LIVE-1" (get-in msg [:payload :obligation_id]))))
+          (testing "throwing message handler does not crash NATS dispatcher thread"
+            (let [second-msg (promise)
+                  errors (atom [])
+                  count* (atom 0)]
+              (nats/subscribe! conn
+                               "drw.test.resilient.handler"
+                               (fn [msg]
+                                 (if (= 1 (swap! count* inc))
+                                   (throw (RuntimeException. "simulated handler failure"))
+                                   (deliver second-msg msg)))
+                               {:on-error (fn [ex _msg] (swap! errors conj (.getMessage ex)))})
+              (nats/publish! conn "drw.test.resilient.handler" {:seq 1})
+              (nats/publish! conn "drw.test.resilient.handler" {:seq 2})
+              (let [delivered (deref second-msg 5000 :timeout)]
+                (is (not= :timeout delivered))
+                (is (= 2 (get-in delivered [:payload :seq])))
+                (is (= ["simulated handler failure"] @errors)))))
+          (finally
+            (is (= {:status :closed} (nats/close! conn)))))))
+    (testing "without NATS_URL configured, disabled connection remains a clean no-op"
+      (is (= :disabled (:status (nats/connect! {:nats-enabled false})))))))

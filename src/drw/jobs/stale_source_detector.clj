@@ -1,7 +1,7 @@
 (ns drw.jobs.stale-source-detector
   (:require [drw.domain.ingestion-sources :as ingestion]
             [drw.ecosystem.hub-client :as hub]
-            [drw.fixtures :as fixtures])
+            [drw.tenants.store :as tenants])
   (:import [java.util UUID]))
 
 (def stale-after-millis (* 24 60 60 1000))
@@ -9,7 +9,7 @@
 (defn- tenant-ids [cfg opts]
   (or (:tenant-ids opts)
       (mapv :tenant/id (or (:tenant-source cfg)
-                           (fixtures/load-tenants)))))
+                           (tenants/list-tenants)))))
 
 (defn- stale? [now source]
   (let [last-success (:ingestion-source/last-successful-pull-at source)]

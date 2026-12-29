@@ -92,6 +92,7 @@
       :playbook/duplicate-code (conflict message)
       :resolution/already-running (conflict message)
       :resolution/workflow-disabled (unprocessable message)
+      :resolution/workflow-failed (responses/error-response 502 "UPSTREAM_ERROR" message)
       :playbook/inactive (unprocessable message)
       :illegal-status-transition (illegal-transition message)
       :dispute/terminal (unprocessable message)

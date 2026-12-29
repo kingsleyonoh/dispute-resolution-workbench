@@ -34,13 +34,10 @@
     (reject! "kind is invalid" {:type :validation-error :field :kind})))
 
 (defn list-by-tenant [tenant-id]
-  (vec (scope/filter-by-tenant (vals @state/counterparties*)
-                               tenant-id
-                               :counterparty/tenant-id)))
+  (state/list-counterparties tenant-id))
 
 (defn get-by-id [tenant-id counterparty-id]
-  (some #(when (= counterparty-id (:counterparty/id %)) %)
-        (list-by-tenant tenant-id)))
+  (state/get-counterparty tenant-id counterparty-id))
 
 (defn- duplicate-normalized? [tenant-id normalized except-id]
   (some #(and (= normalized (:counterparty/normalized-name %))
@@ -74,7 +71,7 @@
                   :counterparty/country-code (:country-code attrs)
                   :counterparty/external-refs (:external-refs attrs)
                   :counterparty/created-at (or (:created-at attrs) (now-date))}]
-      (swap! state/counterparties* assoc (:counterparty/id entity) entity)
+      (state/put-counterparty! entity)
       (audit! tenant-id "counterparty.created" entity nil entity actor)
       entity)))
 
@@ -100,7 +97,7 @@
                            {:counterparty/country-code (:country-code attrs)})
                          (when (contains? attrs :external-refs)
                            {:counterparty/external-refs (:external-refs attrs)}))]
-        (swap! state/counterparties* assoc counterparty-id after)
+        (state/put-counterparty! after)
         (audit! tenant-id "counterparty.updated" after before after actor)
         after))))
 
@@ -108,7 +105,7 @@
   (let [before (get-by-id tenant-id counterparty-id)]
     (when-not before
       (reject! "counterparty not found" {:type :counterparty/not-found}))
-    (swap! state/counterparties* dissoc counterparty-id)
+    (state/delete-counterparty! tenant-id counterparty-id)
     (audit! tenant-id "counterparty.deleted" before before nil actor)
     {:status :deleted :counterparty-id counterparty-id}))
 
@@ -122,17 +119,8 @@
         target (or (get-by-id tenant-id target-id)
                    (reject! "target counterparty not found"
                             {:type :counterparty/not-found}))]
-    (swap! state/disputes*
-           (fn [disputes]
-             (into {}
-                   (map (fn [[id dispute]]
-                          [id (if (and (= tenant-id (:dispute/tenant-id dispute))
-                                       (= source-id
-                                          (:dispute/counterparty-id dispute)))
-                                (assoc dispute :dispute/counterparty-id target-id)
-                                dispute)]))
-                   disputes)))
-    (swap! state/counterparties* dissoc source-id)
+    (state/reassign-disputes-counterparty! tenant-id source-id target-id)
+    (state/delete-counterparty! tenant-id source-id)
     (audit! tenant-id "counterparty.merged" source source target actor)
     target))
 

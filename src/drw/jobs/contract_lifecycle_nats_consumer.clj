@@ -58,6 +58,45 @@
    {:stream-name (:stream-name conn)
     :durable-name "drw-contract-lifecycle"}))
 
+(defn- close-connection-quietly! [conn]
+  (when (and conn
+             (not= :disabled (:status conn))
+             (get-in conn [:connection :close-fn]))
+    (nats/close! conn)))
+
+(defn start-consumer!
+  "Connect and subscribe for long-lived consumption, returning a managed handle.
+   Callers must pass the returned handle to `stop-consumer!` (or `server/stop!`)."
+  [cfg opts]
+  (let [conn (nats/connect! (nats-config cfg opts))]
+    (if (= :disabled (:status conn))
+      {:tenant-id (:tenant-id opts)
+       :source-system :contract-lifecycle
+       :status :disabled
+       :subscriptions 0
+       :connection nil}
+      (let [results (atom [])
+            tenant-config {:tenant-id (:tenant-id opts)}
+            actor {:actor-kind :adapter
+                   :actor-id "contract-lifecycle-nats"}]
+        (try
+          (doseq [subject subjects]
+            (subscribe-subject! conn tenant-config results actor subject))
+          {:tenant-id (:tenant-id opts)
+           :source-system :contract-lifecycle
+           :status :subscribed
+           :subscriptions (count subjects)
+           :connection conn
+           :results results}
+          (catch Throwable ex
+            (close-connection-quietly! conn)
+            (throw ex)))))))
+
+(defn stop-consumer! [handle]
+  (if-let [conn (:connection handle)]
+    (or (close-connection-quietly! conn) {:status :closed})
+    {:status :disabled}))
+
 (defn run-once! [cfg opts]
   (let [conn (nats/connect! (nats-config cfg opts))]
     (if (= :disabled (:status conn))
@@ -72,13 +111,19 @@
             tenant-config {:tenant-id (:tenant-id opts)}
             actor {:actor-kind :adapter
                    :actor-id "contract-lifecycle-nats"}]
-        (doseq [subject subjects]
-          (subscribe-subject! conn tenant-config results actor subject))
-        (let [counts (result-counts results)]
-          {:tenant-id (:tenant-id opts)
-           :source-system :contract-lifecycle
-           :status :subscribed
-           :subscriptions (count subjects)
-           :exceptions-stored (get counts :stored 0)
-           :exceptions-skipped (get counts :skipped 0)
-           :exceptions-rejected (get counts :rejected 0)})))))
+        (try
+          (doseq [subject subjects]
+            (subscribe-subject! conn tenant-config results actor subject))
+          (when-let [drain-ms (:drain-ms opts)]
+            (when (pos? (long drain-ms))
+              (Thread/sleep (long drain-ms))))
+          (let [counts (result-counts results)]
+            {:tenant-id (:tenant-id opts)
+             :source-system :contract-lifecycle
+             :status :subscribed
+             :subscriptions (count subjects)
+             :exceptions-stored (get counts :stored 0)
+             :exceptions-skipped (get counts :skipped 0)
+             :exceptions-rejected (get counts :rejected 0)})
+          (finally
+            (close-connection-quietly! conn)))))))

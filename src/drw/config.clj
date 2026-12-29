@@ -29,7 +29,10 @@
   {:app-env (get env "APP_ENV")
    :port (parse-port (get env "PORT"))
    :database-url (get env "DATABASE_URL")
+   :database-user (not-empty (get env "DATABASE_USER"))
+   :database-password (not-empty (get env "DATABASE_PASSWORD"))
    :database-pool (parse-port (get env "DATABASE_POOL" "10"))
+   :auto-seed (not= "false" (get env "AUTO_SEED" "true"))
    :datomic-uri (get env "DATOMIC_URI")
    :datomic-storage-dir (get env "DATOMIC_STORAGE_DIR" "storage/datomic-local")
    :datomic-sql-transactor-properties
@@ -51,10 +54,13 @@
   {:notification-hub-enabled (= "true" (get env "NOTIFICATION_HUB_ENABLED"))
    :notification-hub-url (get env "NOTIFICATION_HUB_URL")
    :notification-hub-api-key (get env "NOTIFICATION_HUB_API_KEY")
+   :notification-hub-signing-secret (not-empty (get env "NOTIFICATION_HUB_SIGNING_SECRET"))
    :hub-ingress-secret (get env "HUB_INGRESS_SECRET")
    :workflow-engine-enabled (= "true" (get env "WORKFLOW_ENGINE_ENABLED"))
    :workflow-engine-url (get env "WORKFLOW_ENGINE_URL")
-   :workflow-engine-api-key (get env "WORKFLOW_ENGINE_API_KEY")})
+   :workflow-engine-api-key (get env "WORKFLOW_ENGINE_API_KEY")
+   :workflow-engine-signing-secret (not-empty (get env "WORKFLOW_ENGINE_SIGNING_SECRET"))
+   :http-timeout-ms (parse-port (get env "ECOSYSTEM_HTTP_TIMEOUT_MS" "5000"))})
 
 (defn- adapter-config [env]
   {:invoice-recon-enabled (env-true? env "INVOICE_RECON_ENABLED")

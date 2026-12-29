@@ -36,7 +36,8 @@
                   :severity :high
                   :currency "EUR"
                   :counterparty-id (:counterparty/id counterparty)
-                  :created-by :user}
+                  :created-by :user
+                  :created-at #inst "2026-05-05T10:00:00.000-00:00"}
                  actor)
         exception (exceptions/create-manual!
                    {:tenant-id tenant-id
@@ -67,26 +68,33 @@
     (is (str/includes? dashboard-html (str (:dispute/id dispute))))))
 
 (deftest dashboard-10k-fixture-renders-bounded-preview
-  (state/reset-store!)
-  (let [ids (repeatedly 10000 #(java.util.UUID/randomUUID))]
-    (reset! state/disputes*
-            (into {}
-                  (map-indexed
-                   (fn [idx id]
-                     [id {:dispute/id id
-                          :dispute/tenant-id tenant-id
-                          :dispute/reference (str "PERF-" idx)
-                          :dispute/title (str "Performance dispute " idx)
-                          :dispute/status :open
-                          :dispute/category :billing
-                          :dispute/severity :medium
-                          :dispute/monetary-impact-cents idx
-                          :dispute/currency "EUR"}])
-                   ids)))
-    (let [dashboard-html (html (pages/dashboard-page {:tenant-id tenant-id
-                                                      :tenant-name "Acme"}))]
-      (is (str/includes? dashboard-html "10000"))
-      (is (<= (occurrences dashboard-html "/disputes/") 50)))))
+  (let [prev-kind (state/store-kind)]
+    (try
+      (state/use-memory!)
+      (state/reset-store!)
+      (let [ids (repeatedly 10000 #(java.util.UUID/randomUUID))]
+        (state/bulk-put-disputes!
+         (map-indexed
+          (fn [idx id]
+            {:dispute/id id
+             :dispute/tenant-id tenant-id
+             :dispute/reference (str "PERF-" idx)
+             :dispute/title (str "Performance dispute " idx)
+             :dispute/description "Perf"
+             :dispute/status :open
+             :dispute/category :billing
+             :dispute/severity :medium
+             :dispute/monetary-impact-cents idx
+             :dispute/currency "EUR"
+             :dispute/created-by :user})
+          ids))
+        (let [dashboard-html (html (pages/dashboard-page {:tenant-id tenant-id
+                                                          :tenant-name "Acme"}))]
+          (is (str/includes? dashboard-html "10000"))
+          (is (<= (occurrences dashboard-html "/disputes/") 50))))
+      (finally
+        (when (= :postgres prev-kind)
+          (state/init-from-env!))))))
 
 (deftest renders-dispute-detail-actions-and-counterparty-directory
   (let [{:keys [counterparty dispute exception]} (seed-dispute!)
